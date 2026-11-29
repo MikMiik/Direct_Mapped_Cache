@@ -405,16 +405,68 @@ module cache_tb;
 endmodule
 ```
 
-### Bước 5: Lệnh Compile, Chạy Mô phỏng & Soi Waveform (Tuần 2–3)
-> **Note:** `iverilog` biên dịch toàn bộ `.v` thành file thực thi; `vvp` chạy mô phỏng tạo log + `.vcd`; `gtkwave` mở `.vcd` vẽ đồ thị sóng.
+### Bước 5: Biên dịch & Chạy Testbench (Tuần 2)
+> **Note:** `iverilog` biên dịch toàn bộ `.v` thành file thực thi; `vvp` chạy file đó để in log `PASS/FAIL` và sinh file sóng `.vcd`.
 
-```bash
-iverilog -o simulation/cache_sim src/*.v tb/cache_tb.v
+```powershell
+# 1. Biên dịch 4 file thiết kế + 1 file testbench thành file chạy simulation/cache_sim
+iverilog -o simulation/cache_sim src/cache_memory.v src/cache_controller.v src/main_memory.v src/top.v tb/cache_tb.v
+
+# 2. Chạy mô phỏng (in kết quả PASS/FAIL và tạo simulation/cache.vcd)
 vvp simulation/cache_sim
+```
+
+---
+
+### Bước 6: Mở GTKWave, Kiểm tra Waveform & Xuất Bằng chứng (Tuần 2–3)
+
+#### 6.1 Lệnh mở GTKWave
+```powershell
 gtkwave simulation/cache.vcd
 ```
-- **Kiểm chứng trên GTKWave (TV5):**
-  - `Read Hit`: `u_ctrl.mem_req == 0` suốt quá trình.
-  - `Read Miss` / `Conflict Miss`: `u_ctrl.mem_req == 1`, sau `mem_ready == 1` thấy `tag_array` và `valid_array` cập nhật.
-  - Chụp 5 ảnh lưu `simulation/` (`read_hit.png`, `read_miss.png`, `write_hit.png`, `write_miss.png`, `conflict_miss.png`).
-- **Hoàn thiện nộp bài (TV5 + cả nhóm):** Cập nhật `docs/architecture.png`, `docs/fsm.png`, `docs/report.pdf`, `presentation/slides.pptx`, `README.md` và tập demo.
+
+#### 6.2 Chọn các tín hiệu cần xem (kéo từ cây `cache_tb` → `dut` vào khung *Signals*)
+*(Mẹo: Chuột phải vào các tín hiệu nhiều bit → **Data Format → Hexadecimal** để đọc địa chỉ/dữ liệu dạng `05`, `AA` cho dễ nhìn).*
+
+| Nhóm | Tín hiệu cần kéo vào | Ý nghĩa (Thể hiện cho điều gì) |
+|---|---|---|
+| **CPU** | `clk`, `reset` | Nhịp đồng hồ (`10ns`) và thời điểm xóa Cache ban đầu (`reset = 1`). |
+| | `cpu_req`, `cpu_we` | CPU có gửi lệnh không (`1` = có) và lệnh gì (`0` = Đọc, `1` = Ghi). |
+| | `cpu_addr`, `cpu_wdata` | Địa chỉ CPU hỏi và dữ liệu CPU muốn ghi. |
+| | `cpu_rdata`, `cpu_ready` | Dữ liệu trả về cho CPU và cờ báo rảnh/xong lệnh (`1` = xong). |
+| **Controller (`u_ctrl`)** | `state[2:0]` | Trạng thái hiện tại của FSM: `0=IDLE`, `1=LOOKUP`, `2=HIT_RD`, `3=HIT_WR`, `4=MISS_RD`, `5=MISS_WR`. |
+| | `cache_hit` | Kết quả so khớp của Cache (`1` = Hit, `0` = Miss). |
+| | `cache_we`, `cache_alloc` | Lệnh cho phép ghi Cache (`we=1`) và cấp phát Tag+Valid mới (`alloc=1`). |
+| | `cache_index`, `cache_tag_in` | 3 bit Index (chọn dòng) và 5 bit Tag tách ra từ `cpu_addr`. |
+| **RAM (`u_ctrl` / `u_mem`)** | `mem_req`, `mem_we` | Controller có gọi RAM dậy không (`1` = gọi) và gọi để Đọc (`0`) hay Ghi (`1`). |
+| | `mem_rdata`, `mem_ready` | Dữ liệu RAM trả về và cờ RAM báo xong (`1`). |
+
+#### 6.3 Những điểm BẮT BUỘC phải soi & kiểm chứng cho 5 ảnh bằng chứng
+Zoom sát vào từng khoảng thời gian của mỗi test case, đối chiếu các dấu hiệu sau rồi chụp lưu vào `simulation/`:
+
+1. **`simulation/read_hit.png` (TC3 — Đọc `0x05` lần 2):**
+   - `state` chuyển `0 (IDLE) → 1 (LOOKUP) → 2 (HIT_RD) → 0 (IDLE)`.
+   - `cache_hit = 1`.
+   - **Điểm ăn tiền nhất:** `mem_req = 0` suốt quá trình (tuyệt đối không gọi RAM), `cpu_rdata` trả về `05`.
+2. **`simulation/read_miss.png` (TC2 — Đọc `0x05` lần đầu):**
+   - `state` chuyển `0 (IDLE) → 1 (LOOKUP) → 4 (MISS_RD) → 0 (IDLE)`.
+   - `cache_hit = 0`.
+   - `mem_req` nhảy lên `1`, chờ `mem_ready = 1` thì `cache_we = 1` và `cache_alloc = 1` bật lên 1 nhịp để nạp vào dòng `5`.
+3. **`simulation/write_hit.png` (TC4 — Ghi `0xAA` vào `0x05`):**
+   - `state` chuyển `0 (IDLE) → 1 (LOOKUP) → 3 (HIT_WR) → 0 (IDLE)`.
+   - `cache_hit = 1`, `cpu_we = 1`.
+   - Thấy **cả hai** cùng bật: `cache_we = 1` (sửa Cache, `cache_alloc = 0`) VÀ `mem_req = 1, mem_we = 1` (sửa RAM — chứng minh **Write-through**).
+4. **`simulation/write_miss.png` (TC5 — Ghi `0x55` vào `0x10`):**
+   - `state` chuyển `0 (IDLE) → 1 (LOOKUP) → 5 (MISS_WR) → 0 (IDLE)`.
+   - `cache_hit = 0`.
+   - **Điểm cần quan tâm:** `mem_req = 1, mem_we = 1` (ghi xuống RAM) nhưng `cache_we = 0, cache_alloc = 0` (không đụng vào Cache — chứng minh **No-write-allocate**).
+5. **`simulation/conflict_miss.png` (TC6a — Đọc `0x25`):**
+   - `cache_index` vẫn là `5` (trùng dòng với `0x05`), nhưng `cache_tag_in` đổi từ `00` sang `04` → `cache_hit = 0`.
+   - `state` vào `4 (MISS_RD)`, `mem_req = 1`, nạp đè `0x25` vào dòng `5`.
+
+---
+
+### Bước 7: Hoàn thiện Tài liệu & Tập Demo (Tuần 3)
+- Cập nhật `docs/architecture.png`, `docs/fsm.png` khớp 100% tên tín hiệu trong code.
+- Hoàn thiện `docs/report.pdf`, `README.md`, `presentation/slides.pptx` (chèn 5 ảnh `simulation/*.png` và bảng kết quả `PASS/FAIL`).
+- Tập demo chạy trực tiếp `vvp` + mở `gtkwave` và giải thích luồng cho cả nhóm.
