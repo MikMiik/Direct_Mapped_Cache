@@ -10,11 +10,12 @@ module cache_tb;
     wire [7:0] cpu_rdata;
     wire       cpu_ready;
 
-    integer i;
-    integer pass_cnt;
-    integer fail_cnt;
+    reg        mem_req_seen;
+    integer    i;
+    integer    pass_cnt;
+    integer    fail_cnt;
 
-    // Gắn toàn bộ hệ thống top.v lên bàn thí nghiệm (DUT = Device Under Test)
+    // Gắn toàn bộ hệ thống top.v (DUT = Device Under Test)
     top dut (
         .clk       (clk),
         .reset     (reset),
@@ -29,13 +30,20 @@ module cache_tb;
     // Tạo xung nhịp đồng hồ chu kỳ 10ns (5ns mức 0, 5ns mức 1)
     always #5 clk = ~clk;
 
+    // Theo dõi xem Controller có gọi Main Memory trong giao dịch hiện tại không
+    always @(posedge clk) begin
+        if (dut.mem_req)
+            mem_req_seen <= 1'b1;
+    end
+
     // Task kiểm tra đọc dữ liệu và so sánh Expected vs Actual
     task cpu_read(
-        input [7:0]     addr,
-        input [7:0]     expected,
-        input [255:0]   test_name
+        input [7:0]   addr,
+        input [7:0]   expected,
+        input [255:0] test_name
     );
         begin
+            mem_req_seen = 1'b0;
             @(negedge clk);
             cpu_req  = 1'b1;
             cpu_we   = 1'b0;
@@ -48,12 +56,12 @@ module cache_tb;
             wait (cpu_ready == 1'b1);
             #1;
             if (cpu_rdata === expected) begin
-                $display("[PASS] %-28s | Addr=0x%02h | Exp=0x%02h | Act=0x%02h",
-                         test_name, addr, expected, cpu_rdata);
+                $display("[PASS] %-28s | Addr=0x%02h | Exp=0x%02h | Act=0x%02h | mem_req=%0b",
+                         test_name, addr, expected, cpu_rdata, mem_req_seen);
                 pass_cnt = pass_cnt + 1;
             end else begin
-                $display("[FAIL] %-28s | Addr=0x%02h | Exp=0x%02h | Act=0x%02h",
-                         test_name, addr, expected, cpu_rdata);
+                $display("[FAIL] %-28s | Addr=0x%02h | Exp=0x%02h | Act=0x%02h | mem_req=%0b",
+                         test_name, addr, expected, cpu_rdata, mem_req_seen);
                 fail_cnt = fail_cnt + 1;
             end
             // Đợi 1 nhịp clk để FSM chắc chắn về IDLE trước lệnh tiếp theo
@@ -67,6 +75,7 @@ module cache_tb;
         input [7:0] data
     );
         begin
+            mem_req_seen = 1'b0;
             @(negedge clk);
             cpu_req   = 1'b1;
             cpu_we    = 1'b1;
@@ -87,16 +96,17 @@ module cache_tb;
         $dumpvars(0, cache_tb);
 
         // Khởi tạo tín hiệu ban đầu
-        clk       = 1'b0;
-        reset     = 1'b1;
-        cpu_req   = 1'b0;
-        cpu_we    = 1'b0;
-        cpu_addr  = 8'd0;
-        cpu_wdata = 8'd0;
-        pass_cnt  = 0;
-        fail_cnt  = 0;
+        clk          = 1'b0;
+        reset        = 1'b1;
+        cpu_req      = 1'b0;
+        cpu_we       = 1'b0;
+        cpu_addr     = 8'd0;
+        cpu_wdata    = 8'd0;
+        mem_req_seen = 1'b0;
+        pass_cnt     = 0;
+        fail_cnt     = 0;
 
-        // 1. Test Reset: toàn bộ valid_array phải về 0
+        // 1. TC1 - Reset: toàn bộ 8 bit valid_array phải về 0
         #12;
         reset = 1'b0;
         wait (cpu_ready == 1'b1);
@@ -116,38 +126,56 @@ module cache_tb;
             end
         end
 
-        // 2. Read Miss (Cold Miss): đọc 0x05 lần đầu -> gọi RAM, nạp Cache
+        // 2. TC2 - Read Miss (Cold Miss): đọc 0x05 lần đầu -> gọi RAM, nạp Cache
         cpu_read(8'h05, 8'h05, "TC2: Read Miss 0x05");
 
-        // 3. Read Hit: đọc lại 0x05 -> lấy từ Cache (mem_req = 0)
-        cpu_read(8'h05, 8'h05, "TC3: Read Hit  0x05");
-
-        // 4. Write Hit: ghi 0xAA vào 0x05 -> cập nhật cả Cache và RAM (Write-through)
-        cpu_write(8'h05, 8'hAA);
-        cpu_read(8'h05, 8'hAA, "TC4: Write Hit 0x05->0xAA");
-
-        // 5. Write Miss: ghi 0x55 vào 0x10 (chưa có trong Cache -> chỉ ghi RAM, không nạp Cache)
-        cpu_write(8'h10, 8'h55);
-        if (dut.u_cache.valid_array[3'b000] === 1'b0) begin
-            $display("[PASS] %-28s | Cache line 0 still invalid (no-write-allocate)", "TC5: Write Miss 0x10");
+        // 3. TC3 - Read Hit: đọc lại 0x05 -> lấy từ Cache, tuyệt đối không gọi RAM
+        cpu_read(8'h05, 8'h05, "TC3a: Read Hit 0x05");
+        if (mem_req_seen === 1'b0) begin
+            $display("[PASS] %-28s | No Main Memory access during Read Hit", "TC3b: Read Hit mem_req=0");
             pass_cnt = pass_cnt + 1;
         end else begin
-            $display("[FAIL] %-28s | Cache line 0 unexpectedly allocated", "TC5: Write Miss 0x10");
+            $display("[FAIL] %-28s | Unexpected Main Memory access on Hit", "TC3b: Read Hit mem_req=0");
+            fail_cnt = fail_cnt + 1;
+        end
+
+        // 4. TC4 - Write Hit: ghi 0xAA vào 0x05 -> cập nhật cả Cache và RAM (Write-through)
+        cpu_write(8'h05, 8'hAA);
+        if (dut.u_cache.data_array[3'b101] === 8'hAA && dut.u_mem.mem[8'h05] === 8'hAA) begin
+            $display("[PASS] %-28s | Cache[5]=0x%02h & RAM[0x05]=0x%02h (Write-through)",
+                     "TC4a: Write Hit 0x05->0xAA", dut.u_cache.data_array[3'b101], dut.u_mem.mem[8'h05]);
+            pass_cnt = pass_cnt + 1;
+        end else begin
+            $display("[FAIL] %-28s | Cache[5]=0x%02h, RAM[0x05]=0x%02h",
+                     "TC4a: Write Hit 0x05->0xAA", dut.u_cache.data_array[3'b101], dut.u_mem.mem[8'h05]);
+            fail_cnt = fail_cnt + 1;
+        end
+        cpu_read(8'h05, 8'hAA, "TC4b: Read after WriteHit");
+
+        // 5. TC5 - Write Miss: ghi 0x55 vào 0x10 -> chỉ ghi RAM, không nạp Cache (No-write-allocate)
+        cpu_write(8'h10, 8'h55);
+        if (dut.u_cache.valid_array[3'b000] === 1'b0 && dut.u_mem.mem[8'h10] === 8'h55) begin
+            $display("[PASS] %-28s | Line0 valid=0 & RAM[0x10]=0x%02h (No-write-alloc)",
+                     "TC5a: Write Miss 0x10->0x55", dut.u_mem.mem[8'h10]);
+            pass_cnt = pass_cnt + 1;
+        end else begin
+            $display("[FAIL] %-28s | Line0 valid=%0b, RAM[0x10]=0x%02h",
+                     "TC5a: Write Miss 0x10->0x55", dut.u_cache.valid_array[3'b000], dut.u_mem.mem[8'h10]);
             fail_cnt = fail_cnt + 1;
         end
         cpu_read(8'h10, 8'h55, "TC5b: Read after WriteMiss");
 
-        // 6. Conflict Miss: 0x25 trùng Index 101 với 0x05 -> đuổi 0x05, nạp 0x25; đọc lại 0x05 vẫn đúng từ RAM
+        // 6. TC6 - Conflict Miss: 0x25 trùng Index 101 với 0x05 -> đuổi 0x05, nạp 0x25; đọc lại 0x05 vẫn đúng từ RAM
         cpu_read(8'h25, 8'h25, "TC6a: Conflict Miss 0x25");
         cpu_read(8'h05, 8'hAA, "TC6b: Re-read 0x05 (RAM)");
 
-        // 7. Truy cập tuần tự liên tiếp
+        // 7. TC7 - Truy cập tuần tự liên tiếp
         cpu_write(8'h01, 8'h11);
         cpu_write(8'h02, 8'h22);
         cpu_read(8'h01, 8'h11, "TC7a: Seq Read 0x01");
         cpu_read(8'h02, 8'h22, "TC7b: Seq Read 0x02");
 
-        // 8. Biên địa chỉ: 0x00 (Index 0) và 0xFF (Index 7)
+        // 8. TC8 - Biên địa chỉ: 0x00 (Index 0) và 0xFF (Index 7)
         cpu_read(8'h00, 8'h00, "TC8a: Boundary 0x00");
         cpu_read(8'hFF, 8'hFF, "TC8b: Boundary 0xFF");
 
