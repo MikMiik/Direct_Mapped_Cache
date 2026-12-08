@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Direct-Mapped Cache Simulator</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <h1>Direct-Mapped Cache</h1>
+      <span class="badge">8-bit · 8 Lines · Write-Through · No-Write-Allocate</span>
+    </div>
+    <div class="stats">
+      <div class="stat"><span>CLK</span><strong id="clkCount">0</strong></div>
+      <div class="stat hit"><span>Hit</span><strong id="hitCount">0</strong></div>
+      <div class="stat miss"><span>Miss</span><strong id="missCount">0</strong></div>
+      <div class="stat rate"><span>Hit Rate</span><strong id="hitRate">0%</strong></div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- Cột 1: Điều khiển CPU, Tách bit, Moore FSM -->
+    <section class="col">
+      <div class="card">
+        <h2>CPU</h2>
+        <div class="form-row">
+          <div class="field">
+            <label for="opSelect">Lệnh</label>
+            <select id="opSelect">
+              <option value="0">Read</option>
+              <option value="1">Write</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="addrInput">Địa chỉ (Hex)</label>
+            <input id="addrInput" type="text" value="05" maxlength="2" />
+          </div>
+          <div class="field" id="wdataField">
+            <label for="wdataInput">Dữ liệu (Hex)</label>
+            <input id="wdataInput" type="text" value="AA" maxlength="2" />
+          </div>
+        </div>
+        <div class="btn-row">
+          <button id="sendBtn" class="primary">Gửi</button>
+          <button id="stepBtn">Bước</button>
+          <button id="runBtn">Chạy</button>
+          <button id="resetBtn" class="danger">Reset</button>
+        </div>
+        <div class="presets">
+          <button class="preset" data-op="0" data-addr="05">1. Read Miss 0x05</button>
+          <button class="preset" data-op="0" data-addr="05">2. Read Hit 0x05</button>
+          <button class="preset" data-op="1" data-addr="05" data-data="AA">3. Write Hit 0x05=AA</button>
+          <button class="preset" data-op="1" data-addr="10" data-data="55">4. Write Miss 0x10=55</button>
+          <button class="preset" data-op="0" data-addr="25">5. Conflict 0x25</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Tách bit địa chỉ</h2>
+          <span class="sub" id="addrFullHex">0x05</span>
+        </div>
+        <div class="addr-bits">
+          <div class="bit-group tag">
+            <span class="bit-label">Tag [7:3] · 5 bit</span>
+            <code id="tagBits">00000</code>
+            <small id="tagHex">0x00</small>
+          </div>
+          <div class="bit-group index">
+            <span class="bit-label">Index [2:0] · 3 bit</span>
+            <code id="indexBits">101</code>
+            <small id="indexDec">Dòng 5</small>
+          </div>
+        </div>
+        <div class="hit-eval" id="hitEval">
+          <span id="hitFormula">Valid[5] &amp;&amp; Tag[5] == 00000</span>
+          <strong id="hitResult" class="pill miss">MISS</strong>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Moore FSM</h2>
+        <div class="fsm-grid" id="fsmGrid">
+          <div class="fsm-node" data-state="0">IDLE<small>ready=1</small></div>
+          <div class="fsm-node" data-state="1">LOOKUP<small>so Tag</small></div>
+          <div class="fsm-node" data-state="2">HIT_RD<small>trả Cache</small></div>
+          <div class="fsm-node" data-state="3">HIT_WR<small>Cache+RAM</small></div>
+          <div class="fsm-node" data-state="4">MISS_RD<small>nạp RAM</small></div>
+          <div class="fsm-node" data-state="5">MISS_WR<small>chỉ RAM</small></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Cột 2: Cache Memory, Tín hiệu dây, Nhật ký -->
+    <section class="col">
+      <div class="card">
+        <div class="card-head">
+          <h2>Cache Memory</h2>
+          <span class="sub">8 dòng × 14-bit (1V + 5T + 8D)</span>
+        </div>
+        <table class="cache-table">
+          <thead>
+            <tr>
+              <th>Index</th>
+              <th>Valid</th>
+              <th>Tag [7:3]</th>
+              <th>Data</th>
+              <th>Địa chỉ RAM</th>
+            </tr>
+          </thead>
+          <tbody id="cacheBody"></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2>Tín hiệu dây</h2>
+        <div class="signals-grid" id="signalsGrid"></div>
+      </div>
+
+      <div class="card grow">
+        <div class="card-head">
+          <h2>Nhật ký clk</h2>
+          <span class="sub">Mới nhất ở trên</span>
+        </div>
+        <div class="log-box" id="logBox"></div>
+      </div>
+    </section>
+
+    <!-- Cột 3: Main Memory có trục tọa độ 00..F0 x 0..F -->
+    <section class="col">
+      <div class="card grow">
+        <div class="card-head">
+          <h2>Main Memory</h2>
+          <span class="sub">256 × 8-bit (0x00–0xFF)</span>
+        </div>
+        <div class="mem-legend">
+          <span><i class="swatch sw-active"></i>Đang truy cập</span>
+          <span><i class="swatch sw-written"></i>Đã ghi mới</span>
+        </div>
+        <div class="mem-grid" id="memGrid"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
