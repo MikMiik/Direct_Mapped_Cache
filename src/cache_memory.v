@@ -1,3 +1,5 @@
+`timescale 1ns/1ps
+
 module cache_memory (
     input  wire       clk,      // Clock: xung nhịp đồng hồ
     input  wire       reset,    // Tín hiệu xóa trạng thái hợp lệ về 0 (mức 1 = reset)

@@ -1,4 +1,5 @@
 # Icarus Verilog & GTKWave outputs
+simulation/cache_sim
 *.vvp
 *.vcd
 *.lxt
