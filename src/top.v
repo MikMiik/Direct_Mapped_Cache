@@ -1,3 +1,5 @@
+`timescale 1ns/1ps
+
 module top (
     input  wire       clk,       // Clock: xung nhịp đồng hồ
     input  wire       reset,     // Reset hệ thống (mức 1 = reset)
